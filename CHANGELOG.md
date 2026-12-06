@@ -5,7 +5,7 @@ All notable changes to Caffeine are documented here.
 Caffeine follows [semantic versioning](https://semver.org). The major version tracks Craft, so
 5.x supports Craft 5 — the same convention the rest of the family uses.
 
-## 6.0.0-beta.3 — Unreleased
+## 6.0.0-beta.3 — 2026-12-06
 
 Everything in 5.4.0 below, for Craft 6: *One artifact per site* (`perSite`), the `site` option on
 `{% caffeine %}` and the `algolia-json` endpoint, and the faster manual facet sort. Commands are
@@ -16,7 +16,7 @@ the Artisan ones, so `php artisan caffeine:artifact:publish` reports each site.
 - The fragment endpoint re-renders on the site the page was rendered on. Craft 6 sets the locale
   with it.
 
-## 5.4.0 — Unreleased
+## 5.4.0 — 2026-12-06
 
 Multi-site support, from [#7](https://github.com/justinholtweb/craft-caffeine/issues/7).
 
