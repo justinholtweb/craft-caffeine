@@ -3,6 +3,8 @@
 namespace JustinHoltWeb\Caffeine\Services;
 
 use CraftCms\Cms\Cms;
+use CraftCms\Cms\Site\Models\Site;
+use CraftCms\Cms\Support\Facades\Sites;
 use CraftCms\Cms\Support\Url;
 use Illuminate\Support\Facades\Log;
 use InvalidArgumentException;
@@ -24,7 +26,7 @@ use JustinHoltWeb\Caffeine\Search\UrlState;
 class Search
 {
     /**
-     * @var array<string, Artifact|false> Per-request, keyed by index handle.
+     * @var array<string, Artifact|false> Per-request, keyed by index handle and site.
      *
      * Decoding a large artifact is not free, and a page with two indexes, or a fragment request
      * that re-renders a template touching the same index twice, would otherwise pay for it more
@@ -44,6 +46,9 @@ class Search
      */
     private ?string $pathOverride = null;
 
+    /** @var array<string, true> Fallbacks already logged this request, so a page logs each once. */
+    private array $fallbacks = [];
+
     public function overridePath(?string $path): void
     {
         $this->pathOverride = $path;
@@ -52,7 +57,10 @@ class Search
     /**
      * Builds the context a `{% caffeine %}` block exposes.
      *
-     * @param  array{state?: QueryState|array<string, mixed>|null, path?: string, prefix?: string, params?: array<string, mixed>, filters?: array<string, mixed>}  $options
+     * `site` picks the site whose artifact is queried, as a site, an id or a handle, for an
+     * index that publishes per site. It defaults to the site being rendered.
+     *
+     * @param  array{state?: QueryState|array<string, mixed>|null, path?: string, prefix?: string, params?: array<string, mixed>, filters?: array<string, mixed>, site?: Site|int|string|null}  $options
      */
     public function context(string $handle, array $options = []): SearchContext
     {
@@ -72,7 +80,8 @@ class Search
         // The same downgrade the build applies, so a Lite site queries exactly what it built.
         $index = $indexes->forEdition($index);
 
-        $artifact = $this->artifact($index);
+        $siteId = $this->scope($index, $this->siteId($options['site'] ?? null));
+        $artifact = $this->artifact($index, $siteId);
         $prefix = (string) ($options['prefix'] ?? '');
         $path = (string) ($options['path'] ?? $this->currentPath());
 
@@ -91,6 +100,7 @@ class Search
             prefix: $prefix,
             version: $artifact->version,
             options: $options,
+            siteId: $siteId,
         );
 
         $this->contexts[$this->contextKey($handle, $prefix)] = $context;
@@ -115,27 +125,47 @@ class Search
      * production. In dev the exception says exactly which command to run; in production the page
      * renders empty and the reason goes to the log, because a 500 on a listing page is worse
      * than an empty one.
+     *
+     * @param  int|null  $siteId  The site whose artifact to read, as `scope()` gives it: null for
+     *                            an index that publishes one artifact for every site.
      */
-    public function artifact(IndexDefinition $index): Artifact
+    public function artifact(IndexDefinition $index, ?int $siteId = null): Artifact
     {
         $handle = $index->handle;
+        $key = $handle.'|'.$siteId;
 
-        if (isset($this->artifacts[$handle])) {
-            if ($this->artifacts[$handle] === false) {
+        if (isset($this->artifacts[$key])) {
+            if ($this->artifacts[$key] === false) {
                 return $this->emptyArtifact($index);
             }
 
-            return $this->artifacts[$handle];
+            return $this->artifacts[$key];
         }
 
-        $artifact = app(Artifacts::class)->published($index);
+        $artifact = app(Artifacts::class)->published($index, $siteId);
+
+        // A site with no artifact of its own yet, just after the index was switched to one per
+        // site and before the publish that follows: the artifact holding every site, while it is
+        // still there, is closer to right than an empty page.
+        if ($artifact === null && $siteId !== null) {
+            $artifact = app(Artifacts::class)->published($index);
+
+            if ($artifact !== null) {
+                Log::channel('caffeine')->warning(sprintf(
+                    'Caffeine has no artifact for “%s” on site %d yet, so it is answered from the one holding every site. Publish the index.',
+                    $handle,
+                    $siteId,
+                ));
+            }
+        }
 
         if ($artifact === null) {
-            $this->artifacts[$handle] = false;
+            $this->artifacts[$key] = false;
 
             $message = sprintf(
-                'Caffeine has nothing published for “%s”. Run `php artisan caffeine:index:build --all` then `php artisan caffeine:artifact:publish %s`.',
+                'Caffeine has nothing published for “%s”%s. Run `php artisan caffeine:index:build --all` then `php artisan caffeine:artifact:publish %s`.',
                 $handle,
+                $siteId !== null ? sprintf(' on the site “%s”', Sites::getSiteById($siteId, true)->handle ?? $siteId) : '',
                 $handle,
             );
 
@@ -148,7 +178,74 @@ class Search
             return $this->emptyArtifact($index);
         }
 
-        return $this->artifacts[$handle] = $artifact;
+        return $this->artifacts[$key] = $artifact;
+    }
+
+    /**
+     * Which site's artifact answers a query on a site.
+     *
+     * Null for an index that publishes one artifact for every site. Otherwise the site's own,
+     * when the index publishes one for it. A site the index does not build falls back to the
+     * primary site's artifact, or the first site it does build, so a listing on that site shows
+     * something rather than nothing. That is logged, once per request, because it is usually a
+     * site missing from the index's sites rather than a choice.
+     *
+     * @param  int|null  $siteId  The site being queried; the current site when null.
+     */
+    public function scope(IndexDefinition $index, ?int $siteId = null): ?int
+    {
+        if (! $index->perSite) {
+            return null;
+        }
+
+        $siteId ??= (int) Sites::getCurrentSite()->id;
+        $scopes = app(Artifacts::class)->scopes($index);
+
+        if ($scopes === [] || in_array($siteId, $scopes, true)) {
+            return $siteId;
+        }
+
+        $primary = (int) Sites::getPrimarySite()->id;
+        $fallback = in_array($primary, $scopes, true) ? $primary : $scopes[0];
+
+        if (! isset($this->fallbacks["{$index->handle}|{$siteId}"])) {
+            $this->fallbacks["{$index->handle}|{$siteId}"] = true;
+
+            Log::channel('caffeine')->warning(sprintf(
+                'Caffeine’s “%s” index is not built for the site “%s”, so it is answered from “%s”. Add the site to the index, or pass `site` to the tag.',
+                $index->handle,
+                Sites::getSiteById($siteId, true)->handle ?? $siteId,
+                Sites::getSiteById($fallback, true)->handle ?? $fallback,
+            ));
+        }
+
+        return $fallback;
+    }
+
+    /**
+     * A site given as a site, an id or a handle, as its id; null when none was given.
+     */
+    public function siteId(mixed $site): ?int
+    {
+        if ($site === null || $site === '') {
+            return null;
+        }
+
+        if (! $site instanceof Site && ! is_int($site) && ! is_string($site)) {
+            throw new InvalidArgumentException(sprintf('No site “%s” for Caffeine to search.', get_debug_type($site)));
+        }
+
+        $resolved = match (true) {
+            $site instanceof Site => $site,
+            is_int($site), ctype_digit($site) => Sites::getSiteById((int) $site, true),
+            default => Sites::getSiteByHandle((string) $site, true),
+        };
+
+        if ($resolved === null) {
+            throw new InvalidArgumentException(sprintf('No site “%s” for Caffeine to search.', $site));
+        }
+
+        return (int) $resolved->id;
     }
 
     /**

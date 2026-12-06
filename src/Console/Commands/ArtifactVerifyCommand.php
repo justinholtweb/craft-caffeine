@@ -5,7 +5,9 @@ declare(strict_types=1);
 namespace JustinHoltWeb\Caffeine\Console\Commands;
 
 use CraftCms\Cms\Console\CraftCommand;
+use CraftCms\Cms\Support\Facades\Sites;
 use Illuminate\Console\Command;
+use JustinHoltWeb\Caffeine\Console\Commands\Concerns\ResolvesIndexes;
 use JustinHoltWeb\Caffeine\Services\Artifacts;
 use JustinHoltWeb\Caffeine\Services\Indexes;
 
@@ -20,6 +22,7 @@ use JustinHoltWeb\Caffeine\Services\Indexes;
 class ArtifactVerifyCommand extends Command
 {
     use CraftCommand;
+    use ResolvesIndexes;
 
     #[\Override]
     protected $signature = 'caffeine:artifact:verify {handle : The index handle.}';
@@ -41,31 +44,42 @@ class ArtifactVerifyCommand extends Command
             return self::FAILURE;
         }
 
-        $published = $artifacts->published($index);
+        $failed = false;
 
-        if ($published === null) {
-            $this->error("Nothing is published for “{$handle}”.");
+        foreach ($artifacts->scopes($index) as $siteId) {
+            $label = $siteId === null ? '' : $this->escape(Sites::getSiteById($siteId, true)->handle ?? "site {$siteId}").': ';
+            $published = $artifacts->published($index, $siteId);
 
-            return self::FAILURE;
-        }
+            if ($published === null) {
+                $this->error("  {$label}Nothing is published for “{$handle}”.");
+                $failed = true;
 
-        $fresh = $artifacts->compile($index, $published->version)->toArray();
-        $live = $published->toArray();
-
-        $this->line(sprintf('  v%d, %d records', $published->version, $published->recordCount()));
-
-        if ($live === $fresh) {
-            $this->info('  Published artifact matches a fresh compile.');
-
-            return self::SUCCESS;
-        }
-
-        $this->error('  Published artifact differs from a fresh compile.');
-
-        foreach (array_keys($fresh) as $section) {
-            if (($live[$section] ?? null) !== $fresh[$section]) {
-                $this->error("    {$section} differs");
+                continue;
             }
+
+            $fresh = $artifacts->compile($index, $published->version, $siteId)->toArray();
+            $live = $published->toArray();
+
+            $this->line(sprintf('  %sv%d, %d records', $label, $published->version, $published->recordCount()));
+
+            if ($live === $fresh) {
+                $this->info("  {$label}Published artifact matches a fresh compile.");
+
+                continue;
+            }
+
+            $failed = true;
+            $this->error("  {$label}Published artifact differs from a fresh compile.");
+
+            foreach (array_keys($fresh) as $section) {
+                if (($live[$section] ?? null) !== $fresh[$section]) {
+                    $this->error("    {$section} differs");
+                }
+            }
+        }
+
+        if (! $failed) {
+            return self::SUCCESS;
         }
 
         $this->warn('  Run caffeine:index:build then caffeine:artifact:publish.');

@@ -6,6 +6,7 @@ use JustinHoltWeb\Caffeine\Models\AttributeDefinition;
 use JustinHoltWeb\Caffeine\Models\IndexDefinition;
 use JustinHoltWeb\Caffeine\Models\SortingDefinition;
 use JustinHoltWeb\Caffeine\Models\SourceDefinition;
+use JustinHoltWeb\Caffeine\Services\Indexes;
 
 /**
  * The control panel's form payload, turned back into a definition.
@@ -159,4 +160,38 @@ it('accepts an index with a source and an attribute', function () {
 
     expect($index->validate())->toBeTrue()
         ->and($index->getErrors())->toBe([]);
+});
+
+it('reads the per-site setting, off unless asked for', function () {
+    expect(IndexDefinition::fromForm(caffeineFormBody())->perSite)->toBeFalse()
+        ->and(IndexDefinition::fromForm(caffeineFormBody(['perSite' => '1']))->perSite)->toBeTrue();
+});
+
+it('carries the per-site setting through project config', function () {
+    $index = IndexDefinition::fromForm(caffeineFormBody(['perSite' => '1']));
+    $config = $index->toConfig();
+
+    expect($config['perSite'])->toBeTrue()
+        ->and(IndexDefinition::fromConfig('existing-uid', $config)->perSite)->toBeTrue()
+        // Config written before the setting existed reads as the old behaviour.
+        ->and(IndexDefinition::fromConfig('existing-uid', array_diff_key($config, ['perSite' => true]))->perSite)->toBeFalse();
+});
+
+it('leaves the per-site setting out of the fingerprint, so turning it on rebuilds no records', function () {
+    $off = IndexDefinition::fromForm(caffeineFormBody());
+    $on = IndexDefinition::fromForm(caffeineFormBody(['perSite' => '1']));
+
+    expect($on->fingerprint())->toBe($off->fingerprint())
+        ->and(IndexDefinition::fromForm(caffeineFormBody(['hitsPerPage' => 48]))->fingerprint())->not->toBe($off->fingerprint());
+});
+
+it('knows a per-site switch leaves the records alone, and any other change does not', function () {
+    $config = IndexDefinition::fromForm(caffeineFormBody())->toConfig();
+    $legacy = array_diff_key($config, ['perSite' => true]);
+
+    expect(Indexes::recordsUnaffected($config, ['perSite' => true] + $config))->toBeTrue()
+        // The first save after upgrading only adds the key.
+        ->and(Indexes::recordsUnaffected($legacy, $config))->toBeTrue()
+        ->and(Indexes::recordsUnaffected($config, ['perSite' => true, 'hitsPerPage' => 48] + $config))->toBeFalse()
+        ->and(Indexes::recordsUnaffected(null, $config))->toBeFalse();
 });

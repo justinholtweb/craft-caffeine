@@ -48,7 +48,28 @@ class ArtifactStatusCommand extends Command
                 $this->escape($index->name),
             ));
 
-            if ($status['version'] === null) {
+            if (isset($status['sites'])) {
+                foreach ($status['sites'] as $site) {
+                    $label = $this->escape((string) ($site['site'] ?? $site['siteId']));
+
+                    if ($site['version'] === null) {
+                        $this->warn("  {$label}: never published.");
+
+                        continue;
+                    }
+
+                    $this->line(sprintf(
+                        '  %s: v%d  %d records  %s  built in %dms  %s',
+                        $label,
+                        $site['version'],
+                        $site['records'],
+                        $this->formatBytes($site['bytes']),
+                        $site['buildMs'] ?? 0,
+                        $site['publishedAt'] ?? '',
+                    ));
+                    $this->muted("    {$site['url']}");
+                }
+            } elseif ($status['version'] === null) {
                 $this->warn('  Never published.');
             } else {
                 $this->line(sprintf(
@@ -68,7 +89,7 @@ class ArtifactStatusCommand extends Command
                 ));
             }
 
-            if ($status['url'] !== null) {
+            if ($status['url'] !== null && ! isset($status['sites'])) {
                 $this->muted("  {$status['url']}");
             }
         }

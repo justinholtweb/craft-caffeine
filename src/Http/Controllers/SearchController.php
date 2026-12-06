@@ -34,7 +34,14 @@ class SearchController
             IndexDefinition::TRANSPORT_ALGOLIA,
         ));
 
-        $artifact = $search->artifact($index);
+        // `site` takes a handle or an id; without it, the site Craft resolved from the URL.
+        try {
+            $siteId = $search->siteId($request->input('site'));
+        } catch (\InvalidArgumentException) {
+            abort(400, 'Unknown site.');
+        }
+
+        $artifact = $search->artifact($index, $search->scope($index, $siteId));
 
         // Accepts both a posted JSON body — what an InstantSearch adapter sends — and a plain
         // query string, so the endpoint can be opened in a browser tab while debugging.

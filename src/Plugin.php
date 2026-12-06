@@ -69,7 +69,7 @@ class Plugin extends BasePlugin
     /** The Laravel log channel everything in the plugin writes to (`storage/logs/caffeine-*.log`). */
     public const string LOG_CHANNEL = 'caffeine';
 
-    public string $schemaVersion = '1.1.0';
+    public string $schemaVersion = '1.2.0';
 
     /**
      * Sites upgrade from the last Caffeine 5 release, so the Craft 5 migrations are all in place

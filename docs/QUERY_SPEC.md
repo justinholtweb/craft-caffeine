@@ -162,6 +162,8 @@ By `facetSort`:
 - `count` — descending count, then ascending value (§8) as tie-break.
 - `alpha` — ascending value (§8).
 - `manual` — the order in `facetValueOrder`; values not listed follow, ordered by `count`.
+  Values are matched strictly (`10` is not `'10'`), and a value listed twice takes its first
+  position.
 
 Refined values are **not** floated to the top. They sort with everything else; a widget may
 display them separately, but the data does not reorder itself under the visitor.

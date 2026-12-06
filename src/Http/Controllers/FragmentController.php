@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JustinHoltWeb\Caffeine\Http\Controllers;
 
 use CraftCms\Cms\Support\Facades\Elements;
+use CraftCms\Cms\Support\Facades\Sites;
 use CraftCms\Cms\View\TemplateMode;
 use Illuminate\Contracts\Encryption\DecryptException;
 use Illuminate\Http\Request;
@@ -34,6 +35,8 @@ class FragmentController
         abort_if($index === null, 400, 'Unknown index.');
 
         // Every URL in the re-rendered block has to point back at the page, not at this endpoint.
+        $this->restoreSite($payload['site'] ?? null);
+
         $search->overridePath($payload['path']);
 
         $variables = $payload['variables'];
@@ -86,7 +89,29 @@ class FragmentController
     }
 
     /**
-     * @return array{index: string, prefix: string, path: string, template: string, element: array{type: string, id: int, siteId: int}|null, variables: array<string, mixed>}
+     * Puts the request on the site the page was rendered on. Craft sets the locale to the site's
+     * language along with it.
+     *
+     * Tokens issued before the site was carried have none, and the request keeps the site Craft
+     * resolved from its URL, which is what every earlier version did.
+     */
+    private function restoreSite(mixed $siteId): void
+    {
+        if (! is_int($siteId)) {
+            return;
+        }
+
+        $site = Sites::getSiteById($siteId, true);
+
+        if ($site === null || (int) Sites::getCurrentSite()->id === $siteId) {
+            return;
+        }
+
+        Sites::setCurrentSite($site);
+    }
+
+    /**
+     * @return array{index: string, site?: int, prefix: string, path: string, template: string, element: array{type: string, id: int, siteId: int}|null, variables: array<string, mixed>}
      */
     private function decodeToken(string $token): array
     {

@@ -43,6 +43,7 @@ use JustinHoltWeb\Caffeine\Services\Indexes;
 use JustinHoltWeb\Caffeine\Services\Mapper;
 use JustinHoltWeb\Caffeine\Services\Publisher;
 use JustinHoltWeb\Caffeine\Services\Records;
+use JustinHoltWeb\Caffeine\Services\Search;
 use JustinHoltWeb\Caffeine\Services\Sources;
 use JustinHoltWeb\Caffeine\Services\Tokenizer;
 use Symfony\Component\HttpFoundation\Response;
@@ -201,6 +202,8 @@ class IndexesController
                 'status' => $this->artifacts->status($index),
                 'canBuild' => Gate::check(Plugin::PERMISSION_BUILD) && $this->indexes->isAllowed($index),
                 'isPro' => Plugin::getInstance()->isPro(),
+                'siteOptions' => Sites::getAllSites()->map(fn ($site) => ['label' => $site->name, 'value' => (int) $site->id])->values()->all(),
+                'currentSiteId' => (int) Sites::getCurrentSite()->id,
                 'previewUrl' => Url::cpUrl('caffeine/indexes/'.$index->handle.'/preview'),
                 'queryUrl' => Url::cpUrl('caffeine/indexes/'.$index->handle.'/query'),
             ]);
@@ -299,7 +302,8 @@ class IndexesController
             return response()->json(['error' => t('That is not valid JSON.', category: 'caffeine')]);
         }
 
-        $artifact = $this->artifacts->published($index);
+        $siteId = $request->input('siteId');
+        $artifact = $this->artifacts->published($index, app(Search::class)->scope($index, $siteId ? (int) $siteId : null));
 
         if ($artifact === null) {
             return response()->json(['error' => t('Nothing is published for this index yet.', category: 'caffeine')]);
@@ -482,6 +486,8 @@ class IndexesController
             Field::make(t('Sites', category: 'caffeine'), Choice::make('siteIds')->multiple()->options(
                 Sites::getAllSites()->map(fn ($site) => ['label' => $site->name, 'value' => (int) $site->id])->values()->all(),
             ))->instructions(t('Leave empty for every site.', category: 'caffeine')),
+            Field::make(t('One artifact per site', category: 'caffeine'), Lightswitch::make('perSite'))
+                ->instructions(t('Publish each site’s records on their own, so a query on a site sees only that site’s results and facet values. Turning this on moves the pointer URL: clear any full-page cache afterwards.', category: 'caffeine')),
         ]);
     }
 
@@ -504,6 +510,7 @@ class IndexesController
             'shardPayload' => $index->shardPayload,
             'enabled' => $index->enabled,
             'siteIds' => array_map('intval', $index->siteIds),
+            'perSite' => $index->perSite,
             'stopwords' => implode(', ', $index->stopwords),
             'synonyms' => implode("\n", $index->synonyms),
             'sources' => array_map(fn (SourceDefinition $s) => [

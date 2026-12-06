@@ -24,6 +24,20 @@ A published index is three kinds of file in one directory:
   *.gz, *.br                          precompressed sidecars
 ```
 
+An index with **One artifact per site** on publishes the same set of files once per site, each in
+a directory of its own:
+
+```
+{publishPath}/{indexHandle}/site-{siteId}/
+  current.json
+  {checksum}.index.json
+  …
+```
+
+By site id rather than handle, because the pointer's path is worked out afresh on every read: a
+renamed site handle would otherwise leave that site reading a pointer that is not there until the
+next publish. Each site's artifact is compiled, compared, versioned and pruned on its own.
+
 The split between the pointer and the payload is the part that makes Caffeine work behind a
 full-page cache, and it is worth being precise about.
 
@@ -67,11 +81,12 @@ every cached page would point at a file that no longer existed.
 | Field | Meaning |
 | --- | --- |
 | `format` | Layout version. A decoder refuses anything it does not recognise rather than guessing. |
-| `version` | Monotonic per index. Bookkeeping and cache-busting only — no query reads it. |
+| `version` | Monotonic per index, across all of its sites. Bookkeeping and cache-busting only — no query reads it. |
 | `checksum` | Identity of the whole artifact: the hash of its shards' hashes, and the lookup's. Equal checksums mean equal content. |
 | `sharded` | Whether `payload` is a separate file or merged into `index`. |
 | `shards` | One entry per document. `file` is relative to the manifest's own directory. |
 | `lookup` | Sharded only: the server's lookup document (§5.1). Beside `shards`, not in it, because the browser fetches every shard it is given and has no use for this one. |
+| `siteId`, `site` | Per-site artifacts only: the site's id and handle. Absent from an artifact holding every site. |
 
 **The version is deliberately not inside the shard documents.** A shard's filename is a hash of
 its bytes, so a version number in the content would make two byte-identical rebuilds hash
@@ -299,6 +314,12 @@ Pruning is per-file, not per-version. Content addressing means versions routinel
 shards — an edit that changes one product's title leaves the entire facet index at its original
 path — so a retired version's files are deleted only after checking that nothing retained still
 points at them. This is what the `files` column in `caffeine_artifacts` is for.
+
+For an index that publishes per site, `keepVersions` counts each site's versions separately, so
+every site keeps as many as an index with one artifact would. When the setting is turned on or
+off, or a site is taken out of the index, the artifacts it no longer publishes are retired rather
+than deleted. Their newest `keepVersions` versions are kept for 24 hours after that and then
+pruned, so a page rendered against them a moment earlier still loads.
 
 ### 6.5 Compression
 

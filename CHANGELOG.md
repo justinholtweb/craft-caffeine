@@ -5,6 +5,51 @@ All notable changes to Caffeine are documented here.
 Caffeine follows [semantic versioning](https://semver.org). The major version tracks Craft, so
 5.x supports Craft 5 — the same convention the rest of the family uses.
 
+## 6.0.0-beta.3 — Unreleased
+
+Everything in 5.4.0 below, for Craft 6: *One artifact per site* (`perSite`), the `site` option on
+`{% caffeine %}` and the `algolia-json` endpoint, and the faster manual facet sort. Commands are
+the Artisan ones, so `php artisan caffeine:artifact:publish` reports each site.
+
+### Changed
+
+- The fragment endpoint re-renders on the site the page was rendered on. Craft 6 sets the locale
+  with it.
+
+## 5.4.0 — Unreleased
+
+Multi-site support, from [#7](https://github.com/justinholtweb/craft-caffeine/issues/7).
+
+### Added
+
+- *One artifact per site* (`perSite`), an index setting, off by default. The index publishes an
+  artifact for each site it builds, under `<handle>/site-<id>/`, and a `{% caffeine %}` block
+  reads the one for the site it is rendered on. A visitor on a second-language site gets that
+  site's titles, URLs and facet values, counted over that site's records, rather than every
+  site's records side by side. `artifact.facets` is per site too. Switching it doesn't rebuild
+  records: with `autoUpdate` on it publishes straight away, and until it has, each site reads the
+  artifact holding every site. Turning it on moves the pointer URL, so clear any full-page cache;
+  the old pointer is kept for 24 hours. See "Multi-site" in `docs/TWIG.md`.
+- A `site` option on `{% caffeine %}`, taking a handle, an id or a site, to show another site's
+  results. A site the index isn't built for is answered from the primary site's artifact, and the
+  log says so.
+- A `site` parameter on the `algolia-json` endpoint (`/caffeine/search/<handle>?site=de`).
+- `caffeine/artifact/publish`, `status`, `versions` and `verify` report each site of an index that
+  publishes per site, and the control panel shows each site's version and pointer. The record
+  preview and the query playground have a site picker.
+
+### Changed
+
+- The fragment endpoint re-renders on the site the page was rendered on, in its language, even when
+  its own URL doesn't identify the site. Tokens issued by earlier versions behave as before.
+
+### Fixed
+
+- A facet with a manual value order sorted its buckets in time that grew faster than the square of
+  its value count, which made a facet with thousands of listed values cost seconds per request
+  ([#5](https://github.com/justinholtweb/craft-caffeine/issues/5)). Both engines now look up each
+  value's position once. For 11,401 values the JavaScript engine sorts in 2 ms instead of 255 ms.
+
 ## 6.0.0-beta.2 — 2026-11-20
 
 ### Changed

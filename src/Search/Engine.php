@@ -582,6 +582,44 @@ class Engine
     }
 
     /**
+     * Each bucket's position in a manual `valueOrder`, keyed by the bucket's own index; buckets
+     * whose value is not listed are left out.
+     *
+     * Matched strictly, as `array_search(..., true)` did: `'10'` and `10`, or `true` and
+     * `'true'`, are different values. PHP array keys would fold those together, so the map is
+     * keyed by type as well as value. A value listed twice keeps its first position.
+     *
+     * @param  list<array{value: mixed, count: int, isRefined: bool}>  $buckets
+     * @param  list<mixed>  $order
+     * @return array<int, int>
+     */
+    private function manualRanks(array $buckets, array $order): array
+    {
+        $positions = [];
+
+        foreach ($order as $position => $value) {
+            $positions[self::strictKey($value)] ??= $position;
+        }
+
+        $ranks = [];
+
+        foreach ($buckets as $i => $bucket) {
+            $position = $positions[self::strictKey($bucket['value'])] ?? null;
+
+            if ($position !== null) {
+                $ranks[$i] = $position;
+            }
+        }
+
+        return $ranks;
+    }
+
+    private static function strictKey(mixed $value): string
+    {
+        return get_debug_type($value).':'.var_export($value, true);
+    }
+
+    /**
      * §3.3 — which values appear, and in what order.
      *
      * @param  array{type: string, operator: string, sort?: string|null, valueOrder?: list<mixed>, maxValues?: int, values: list<mixed>, postings: list<list<int>>, records: list<list<int>>}  $facet
@@ -606,24 +644,31 @@ class Engine
         }
 
         $sort = $facet['sort'] ?? 'count';
-        $order = $facet['valueOrder'] ?? [];
 
-        usort($buckets, function (array $a, array $b) use ($sort, $order) {
+        // Each bucket's position in `valueOrder`, looked up once rather than searched for on
+        // every comparison: a search per comparison grows faster than the square of the value
+        // count, which a manual facet with thousands of values turns into seconds per request.
+        $ranks = $sort === 'manual' ? $this->manualRanks($buckets, $facet['valueOrder'] ?? []) : [];
+
+        uksort($buckets, function (int $i, int $j) use ($sort, $buckets, $ranks) {
+            $a = $buckets[$i];
+            $b = $buckets[$j];
+
             if ($sort === 'alpha') {
                 return Comparator::compare($a['value'], $b['value']);
             }
 
             if ($sort === 'manual') {
-                $ai = array_search($a['value'], $order, true);
-                $bi = array_search($b['value'], $order, true);
+                $ai = $ranks[$i] ?? null;
+                $bi = $ranks[$j] ?? null;
 
-                if ($ai !== false || $bi !== false) {
+                if ($ai !== null || $bi !== null) {
                     // Listed values first, in the order given; unlisted fall through to count.
-                    if ($ai === false) {
+                    if ($ai === null) {
                         return 1;
                     }
 
-                    if ($bi === false) {
+                    if ($bi === null) {
                         return -1;
                     }
 
@@ -634,6 +679,8 @@ class Engine
             return $b['count'] <=> $a['count']
                 ?: Comparator::compare($a['value'], $b['value']);
         });
+
+        $buckets = array_values($buckets);
 
         $limit = (int) ($facet['maxValues'] ?? 20);
 

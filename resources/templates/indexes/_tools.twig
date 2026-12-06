@@ -27,7 +27,15 @@
       <dd>{{ status.records ?? 0 }}{% if status.dirty ?? false %} · {{ '{n} stale'|t('caffeine', {n: status.dirty}) }}{% endif %}</dd>
       <dt>{{ 'Published'|t('caffeine') }}</dt>
       <dd>{{ (status.version ?? false) ? 'v' ~ status.version : 'Never'|t('caffeine') }}</dd>
-      {% if status.url ?? false %}
+      {% if status.sites is defined %}
+        {% for site in status.sites %}
+          <dt>{{ site.site ?? site.siteId }}</dt>
+          <dd>
+            {{ site.version ? 'v' ~ site.version : 'Never'|t('caffeine') }}
+            {% if site.url %} · <a href="{{ site.url }}" target="_blank" rel="noopener">current.json</a>{% endif %}
+          </dd>
+        {% endfor %}
+      {% elseif status.url ?? false %}
         <dt>{{ 'Pointer'|t('caffeine') }}</dt>
         <dd><a href="{{ status.url }}" target="_blank" rel="noopener">current.json</a></dd>
       {% endif %}
@@ -54,6 +62,21 @@
   </section>
 
   {% if isPro %}
+    {% if siteOptions|length > 1 %}
+      {# One picker for both tools: the element is loaded on this site, and for an index that
+         publishes per site, the playground queries this site's artifact. #}
+      <div class="caffeine-row">
+        <label for="caffeine-tools-site">{{ 'Site'|t('app') }}</label>
+        <div class="select">
+          <select id="caffeine-tools-site">
+            {% for option in siteOptions %}
+              <option value="{{ option.value }}"{% if option.value == currentSiteId %} selected{% endif %}>{{ option.label }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+    {% endif %}
+
     <section>
       <h2>{{ 'Check a record'|t('caffeine') }}</h2>
       <p class="hint">{{ 'Run this definition against one element and see what the mapper produces. Nothing is saved or rebuilt.'|t('caffeine') }}</p>

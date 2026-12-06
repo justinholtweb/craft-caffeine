@@ -73,30 +73,48 @@ class ArtifactPublishCommand extends Command
                 continue;
             }
 
-            if (! $result['published']) {
-                $this->warn(sprintf(
-                    '  Unchanged — v%d is still current (%d records).',
-                    $result['version'],
-                    $result['records'],
-                ));
-
-                continue;
+            foreach ($result['sites'] ?? ['' => $result] as $site => $one) {
+                $this->report($one, $site === '' ? '' : "{$site}: ");
             }
 
-            $this->info(sprintf(
-                '  v%d — %d records, %s, %dms%s',
-                $result['version'],
-                $result['records'],
-                $this->formatBytes($result['bytes']),
-                $result['buildMs'],
-                $result['pruned'] > 0 ? sprintf(', %d version(s) pruned', $result['pruned']) : '',
-            ));
-
-            if ($result['url'] !== null) {
-                $this->muted("  {$result['url']}");
+            if (isset($result['sites']) && $result['pruned'] > 0) {
+                $this->muted(sprintf('  %d version(s) pruned', $result['pruned']));
             }
         }
 
         return $failed ? self::FAILURE : self::SUCCESS;
+    }
+
+    /**
+     * @param  array<string, mixed>  $result  One artifact's result from `Artifacts::publish()`.
+     */
+    private function report(array $result, string $label): void
+    {
+        $label = $this->escape($label);
+
+        if (! $result['published']) {
+            $this->warn(sprintf(
+                '  %sUnchanged — v%d is still current (%d records).',
+                $label,
+                $result['version'],
+                $result['records'],
+            ));
+
+            return;
+        }
+
+        $this->info(sprintf(
+            '  %sv%d — %d records, %s, %dms%s',
+            $label,
+            $result['version'],
+            $result['records'],
+            $this->formatBytes($result['bytes']),
+            $result['buildMs'],
+            $result['pruned'] > 0 ? sprintf(', %d version(s) pruned', $result['pruned']) : '',
+        ));
+
+        if ($result['url'] !== null) {
+            $this->muted("  {$result['url']}");
+        }
     }
 }

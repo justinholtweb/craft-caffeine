@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace JustinHoltWeb\Caffeine\Console\Commands;
 
 use CraftCms\Cms\Console\CraftCommand;
+use CraftCms\Cms\Support\Facades\Sites;
 use Illuminate\Console\Command;
 use JustinHoltWeb\Caffeine\Console\Commands\Concerns\ResolvesIndexes;
 use JustinHoltWeb\Caffeine\Services\Artifacts;
@@ -48,8 +49,9 @@ class ArtifactVersionsCommand extends Command
 
         foreach ($versions as $row) {
             $line = sprintf(
-                '  v%-5d %-11s %7d records  %10s  %6dms  %s',
+                '  v%-5d %-12s %-11s %7d records  %10s  %6dms  %s',
                 $row['version'],
+                $row['siteId'] === null ? '(all sites)' : (Sites::getSiteById((int) $row['siteId'], true)->handle ?? "site {$row['siteId']}"),
                 $row['status'],
                 $row['recordCount'],
                 $this->formatBytes((int) $row['byteSize']),

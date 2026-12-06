@@ -65,7 +65,7 @@ that server-render correctly, which is also why a crawler sees a working site.
 
 | Path | Why |
 | --- | --- |
-| `/caffeine/*/current.json` | The pointer. Caching it is what makes a rebuild invisible. |
+| `/caffeine/*/current.json`, `/caffeine/*/site-*/current.json` | The pointer, and each site's for an index that publishes per site. Caching it is what makes a rebuild invisible. |
 | `/caffeine/fragment` | Depends entirely on the query string. |
 
 Everything else under the publish path is content-addressed and safe to cache forever.

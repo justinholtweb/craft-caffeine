@@ -131,7 +131,12 @@ class Install extends Migration
         Schema::create(Tables::ARTIFACTS, function (Blueprint $table) {
             $table->integer('id', true);
             $table->string('indexUid', 36);
-            // Monotonic per index, and the number that appears in the payload filename.
+            // The site a per-site artifact was compiled for, or null for one holding every
+            // site's records. No foreign key: the ledger has to outlive a deleted site long
+            // enough for pruning to find and remove what it published.
+            $table->integer('siteId')->nullable();
+            // Monotonic per index across all of its sites, and the number that appears in the
+            // payload filename.
             $table->unsignedInteger('version');
             $table->string('status', 32)->default('building');
             $table->unsignedInteger('recordCount')->default(0);
@@ -152,6 +157,7 @@ class Install extends Migration
 
             $table->unique(['indexUid', 'version']);
             $table->index(['indexUid', 'status']);
+            $table->index(['indexUid', 'siteId', 'status']);
         });
     }
 }

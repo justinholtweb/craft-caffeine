@@ -50,6 +50,21 @@ class IndexDefinition extends Model
      */
     public array $siteIds = [];
 
+    /**
+     * Whether each site gets an artifact of its own.
+     *
+     * Off, every site's records go into one artifact, and a query on any site sees all of them:
+     * a product once per language, and each language's facet values side by side. On, the
+     * index publishes one artifact per site under `<handle>/site-<id>/`, and a query reads the
+     * artifact of the site it is rendered on, so each site sees its own titles, URLs and facet
+     * values. A site the index does not build reads the primary site's artifact instead.
+     *
+     * Off by default because turning it on moves the pointer URL. A full-page cache holding HTML
+     * that names the old pointer keeps serving the combined artifact until it is cleared, or until
+     * the combined artifact is pruned, 24 hours after the switch. Switching rebuilds no records.
+     */
+    public bool $perSite = false;
+
     /** @var AttributeDefinition[] */
     public array $attributes = [];
 
@@ -224,6 +239,7 @@ class IndexDefinition extends Model
             'synonyms' => array_values(array_filter(array_map('trim', preg_split('/\R/', (string) ($body['synonyms'] ?? '')) ?: []))),
             'enabled' => (bool) ($body['enabled'] ?? true),
             'siteIds' => array_map('intval', array_values((array) ($body['siteIds'] ?? []))),
+            'perSite' => (bool) ($body['perSite'] ?? false),
         ]);
 
         foreach (array_values((array) ($body['sources'] ?? [])) as $row) {
@@ -310,6 +326,7 @@ class IndexDefinition extends Model
                 array_values(array_filter((array) ($config['sources'] ?? []), 'is_array')),
             ),
             'siteIds' => array_map('intval', array_values((array) ($config['siteIds'] ?? []))),
+            'perSite' => (bool) ($config['perSite'] ?? false),
             'attributes' => array_map(
                 fn (array $row) => AttributeDefinition::fromConfig($row),
                 array_values(array_filter((array) ($config['attributes'] ?? []), 'is_array')),
@@ -349,6 +366,7 @@ class IndexDefinition extends Model
             'description' => $this->description,
             'sources' => array_map(fn (SourceDefinition $s) => $s->toConfig(), array_values($this->sources)),
             'siteIds' => array_values($this->siteIds),
+            'perSite' => $this->perSite,
             'attributes' => array_map(fn (AttributeDefinition $a) => $a->toConfig(), array_values($attributes)),
             'sortings' => array_map(fn (SortingDefinition $s) => $s->toConfig(), array_values($sortings)),
             'transport' => $this->transport,
@@ -371,7 +389,12 @@ class IndexDefinition extends Model
      */
     public function fingerprint(): string
     {
-        return substr(hash('sha256', (string) json_encode($this->toConfig(true))), 0, 16);
+        // `perSite` decides how records are published, not what they contain, and counting it
+        // would rebuild every record of a large catalogue for the sake of a publish.
+        $config = $this->toConfig(true);
+        unset($config['perSite']);
+
+        return substr(hash('sha256', (string) json_encode($config)), 0, 16);
     }
 
     public function ensureUid(): string

@@ -57,14 +57,18 @@
     bound.add(root)
 
     const byId = (id) => root.querySelector(`#${id}`)
+    // One picker for both tools; absent on a single-site install.
+    const siteId = () => byId('caffeine-tools-site')?.value
 
     wire(byId('caffeine-preview-go'), byId('caffeine-preview-out'), root.dataset.previewUrl, () => ({
+      siteId: siteId(),
       elementId: byId('caffeine-preview-id').value,
     }))
 
     const timing = byId('caffeine-query-timing')
 
     wire(byId('caffeine-query-go'), byId('caffeine-query-out'), root.dataset.queryUrl, () => ({
+      siteId: siteId(),
       state: byId('caffeine-query-state').value,
     }), (body) => {
       if (timing) timing.textContent = `v${body.version} · ${body.ms} ms · ${body.result.nbHits} hits`
