@@ -445,7 +445,44 @@ class Indexes extends Component
             return;
         }
 
-        Plugin::getInstance()->records->markIndexDirty($uid);
+        $plugin = Plugin::getInstance();
+
+        // Only how the index is published changed, not what its records hold, so rebuilding
+        // them would be hours of work for nothing on a large catalogue. A publish is what it
+        // needs, and soon: until then a site has no artifact of its own.
+        if (self::recordsUnaffected($event->oldValue, $event->newValue)) {
+            $index = $this->getByUid($uid);
+            $switched = (bool)($event->oldValue['perSite'] ?? false) !== (bool)($event->newValue['perSite'] ?? false);
+
+            if ($switched && $index !== null && $plugin->getSettings()->autoUpdate && $this->isAllowed($index)) {
+                $plugin->autoUpdate->schedule($index, 0);
+            }
+
+            return;
+        }
+
+        $plugin->records->markIndexDirty($uid);
+    }
+
+    /**
+     * Whether two configs of an index build the same records: they differ, if at all, only in
+     * how the records are published. A config written before `perSite` existed reads the same
+     * as one with it off.
+     */
+    public static function recordsUnaffected(mixed $old, mixed $new): bool
+    {
+        if (!is_array($old) || !is_array($new)) {
+            return false;
+        }
+
+        $strip = function(array $config): array {
+            unset($config['perSite']);
+            ksort($config);
+
+            return $config;
+        };
+
+        return $strip($old) == $strip($new);
     }
 
     public function handleDeletedIndex(ConfigEvent $event): void

@@ -43,6 +43,14 @@ class Artifacts extends Component
      */
     private const LOCK_TIMEOUT = 120;
 
+    /**
+     * How long an artifact for a site the index no longer publishes is kept after it is retired.
+     *
+     * Retired artifacts get no newer versions to be counted against, so they are kept by age
+     * instead: long enough for a visitor mid-session, and for a page cache to be cleared.
+     */
+    private const RETIRED_GRACE = 86400;
+
     /** A temporary file left by an interrupted local write, collectable once it is this old. */
     private const STALE_TEMPORARY = 3600;
 
@@ -52,25 +60,126 @@ class Artifacts extends Component
     /**
      * Compiles, publishes if anything changed, and retires what it replaced.
      *
-     * @return array{published: bool, reason: string, version: int, checksum: string, records: int, bytes: int, buildMs: int, pruned: int, url: string|null}
+     * An index with `perSite` on publishes one artifact per site, each compared, versioned and
+     * written on its own, all under the one lock. The result is then the sum of them, with
+     * each site's own result under `sites`, keyed by site handle. A site that fails does not stop
+     * the others: they publish, and the first failure is thrown once they have.
+     *
+     * @return array{published: bool, reason: string, version: int, checksum: string, records: int, bytes: int, buildMs: int, pruned: int, url: string|null, sites?: array<string, array<string, mixed>>}
      */
     public function publish(IndexDefinition $index): array
     {
-        return $this->locked($index->uid, self::LOCK_TIMEOUT, fn() => $this->publishLocked($index));
+        return $this->locked($index->uid, self::LOCK_TIMEOUT, function() use ($index): array {
+            $scopes = $this->scopes($index);
+            $results = [];
+            $failure = null;
+
+            foreach ($scopes as $siteId) {
+                try {
+                    $results[$this->scopeKey($siteId)] = $this->publishScope($index, $siteId);
+                } catch (Throwable $e) {
+                    $failure ??= $e;
+                }
+            }
+
+            // An artifact for a site the index no longer publishes — the combined one after
+            // `perSite` is turned on, or the other way round, or a site that was removed —
+            // is taken out of service. Its files age out through pruning like any other
+            // superseded version, so a page rendered against it a moment ago still loads.
+            $this->retireOtherScopes($index, $scopes);
+
+            $published = array_filter($results, fn(array $result) => $result['published']);
+
+            if ($published !== []) {
+                // Records for elements that have gone away have now fallen out of every
+                // published artifact, so the rows that were only keeping the build honest can go.
+                Plugin::getInstance()->records->purgeDeleted($index->uid);
+            }
+
+            $pruned = $published !== [] ? $this->pruneLocked($index) : 0;
+
+            if ($failure !== null) {
+                throw $failure;
+            }
+
+            return $this->combine($index, $results, $pruned);
+        });
+    }
+
+    /**
+     * The sites an index publishes artifacts for: `[null]` for one artifact holding every site,
+     * otherwise each site the index builds that still exists.
+     *
+     * @return list<int|null>
+     */
+    public function scopes(IndexDefinition $index): array
+    {
+        if (!$index->perSite) {
+            return [null];
+        }
+
+        // Disabled sites included, whatever kind of request this is, so a publish run from a web
+        // request's queue job and one run from the console agree on which sites there are.
+        $existing = array_map(fn($site) => (int)$site->id, Craft::$app->getSites()->getAllSites(true));
+
+        return $index->siteIds === [] ? $existing : array_values(array_intersect($index->siteIds, $existing));
+    }
+
+    /**
+     * @param array<string, array<string, mixed>> $results keyed by `scopeKey()`
+     * @return array<string, mixed>
+     */
+    private function combine(IndexDefinition $index, array $results, int $pruned): array
+    {
+        if (!$index->perSite) {
+            return ['pruned' => $pruned] + ($results[$this->scopeKey(null)] ?? [
+                'published' => false,
+                'reason' => 'unchanged',
+                'version' => 0,
+                'checksum' => '',
+                'records' => 0,
+                'bytes' => 0,
+                'buildMs' => 0,
+                'url' => null,
+            ]);
+        }
+
+        $sites = [];
+
+        foreach ($results as $key => $result) {
+            $site = Craft::$app->getSites()->getSiteById((int)$key, true);
+            $sites[$site->handle ?? $key] = $result;
+        }
+
+        $published = array_filter($results, fn(array $result) => $result['published']);
+        $first = reset($results) ?: [];
+
+        return [
+            'published' => $published !== [],
+            'reason' => $published !== [] ? 'built' : 'unchanged',
+            'version' => (int)max([0, ...array_column($results, 'version')]),
+            'checksum' => hash('sha256', implode('|', array_column($results, 'checksum'))),
+            'records' => array_sum(array_column($results, 'records')),
+            'bytes' => array_sum(array_column($results, 'bytes')),
+            'buildMs' => array_sum(array_column($results, 'buildMs')),
+            'pruned' => $pruned,
+            'url' => $first['url'] ?? null,
+            'sites' => $sites,
+        ];
     }
 
     /**
      * @return array{published: bool, reason: string, version: int, checksum: string, records: int, bytes: int, buildMs: int, pruned: int, url: string|null}
      */
-    private function publishLocked(IndexDefinition $index): array
+    private function publishScope(IndexDefinition $index, ?int $siteId): array
     {
         $startedAt = microtime(true);
         $publisher = Plugin::getInstance()->publisher;
         $version = $this->nextVersion($index->uid);
 
-        $artifact = $this->compile($index, $version);
+        $artifact = $this->compile($index, $version, $siteId);
         $prepared = $publisher->prepare($index, $artifact);
-        $live = $this->live($index->uid);
+        $live = $this->live($index->uid, $siteId);
 
         // Nothing was written, no version was spent, and the pointer still carries its original
         // timestamp — a rebuild that changed nothing leaves the store exactly as it found it.
@@ -94,14 +203,15 @@ class Artifacts extends Component
                 'bytes' => $prepared['bytes'],
                 'buildMs' => (int)round((microtime(true) - $startedAt) * 1000),
                 'pruned' => 0,
-                'url' => $publisher->pointerUrl($index),
+                'url' => $publisher->pointerUrl($index, $siteId),
             ];
         }
 
         try {
-            $result = $publisher->commit($index, $prepared, $version);
+            $result = $publisher->commit($index, $prepared, $version, $siteId);
         } catch (Throwable $e) {
             $this->record($index, $version, self::STATUS_FAILED, [
+                'siteId' => $siteId,
                 'recordCount' => $prepared['nbRecords'],
                 'checksum' => $prepared['checksum'],
                 'error' => $e->getMessage(),
@@ -117,10 +227,11 @@ class Artifacts extends Component
             ->update(Install::TABLE_ARTIFACTS, [
                 'status' => self::STATUS_SUPERSEDED,
                 'dateUpdated' => Db::prepareDateForDb(new \DateTime()),
-            ], ['indexUid' => $index->uid, 'status' => self::STATUS_LIVE])
+            ], ['indexUid' => $index->uid, 'siteId' => $siteId, 'status' => self::STATUS_LIVE])
             ->execute();
 
         $this->record($index, $version, self::STATUS_LIVE, [
+            'siteId' => $siteId,
             'recordCount' => $prepared['nbRecords'],
             'byteSize' => $prepared['bytes'],
             'checksum' => $prepared['checksum'],
@@ -128,10 +239,6 @@ class Artifacts extends Component
             'buildMs' => $buildMs,
             'definitionHash' => $index->fingerprint(),
         ]);
-
-        // Records for elements that have gone away have now fallen out of a published artifact,
-        // so the rows that were only keeping the build honest can go.
-        Plugin::getInstance()->records->purgeDeleted($index->uid);
 
         return [
             'published' => true,
@@ -141,21 +248,52 @@ class Artifacts extends Component
             'records' => $prepared['nbRecords'],
             'bytes' => $prepared['bytes'],
             'buildMs' => $buildMs,
-            'pruned' => $this->pruneLocked($index),
-            'url' => $publisher->pointerUrl($index),
+            'pruned' => 0,
+            'url' => $publisher->pointerUrl($index, $siteId),
         ];
+    }
+
+    /**
+     * Takes out of service any live artifact of this index for a site it does not publish.
+     *
+     * @param list<int|null> $scopes
+     */
+    private function retireOtherScopes(IndexDefinition $index, array $scopes): void
+    {
+        $sites = array_values(array_filter($scopes, fn(?int $siteId) => $siteId !== null));
+
+        if (in_array(null, $scopes, true)) {
+            $other = ['not', ['siteId' => null]];
+        } elseif ($sites === []) {
+            // Per site, with no site left to publish for: nothing of this index stays live.
+            $other = [];
+        } else {
+            $other = ['or', ['siteId' => null], ['not', ['siteId' => $sites]]];
+        }
+
+        Craft::$app->getDb()->createCommand()
+            ->update(Install::TABLE_ARTIFACTS, [
+                'status' => self::STATUS_SUPERSEDED,
+                'dateUpdated' => Db::prepareDateForDb(new \DateTime()),
+            ], ['and', ['indexUid' => $index->uid, 'status' => self::STATUS_LIVE], $other])
+            ->execute();
+    }
+
+    private function scopeKey(?int $siteId): string
+    {
+        return $siteId === null ? '' : (string)$siteId;
     }
 
     /**
      * Compiles the stored records into an artifact, without publishing it.
      */
-    public function compile(IndexDefinition $index, int $version = 1): Artifact
+    public function compile(IndexDefinition $index, int $version = 1, ?int $siteId = null): Artifact
     {
         return (new Compiler())->compile(
             // Downgraded here rather than at every call site: this is the only place a build
             // starts, so it is the only place the edition can change what gets built.
             Plugin::getInstance()->indexes->forEdition($index),
-            Plugin::getInstance()->records->stream($index->uid),
+            Plugin::getInstance()->records->stream($index->uid, $siteId),
             $version,
         );
     }
@@ -170,10 +308,10 @@ class Artifacts extends Component
      * Not called `load()`: `craft\base\Component` inherits `Model::load()`, and overriding it
      * with a different signature is a fatal compile error rather than a warning.
      */
-    public function published(IndexDefinition $index): ?Artifact
+    public function published(IndexDefinition $index, ?int $siteId = null): ?Artifact
     {
         $publisher = Plugin::getInstance()->publisher;
-        $manifest = $publisher->pointer($index);
+        $manifest = $publisher->pointer($index, $siteId);
 
         if ($manifest === null) {
             return null;
@@ -182,7 +320,7 @@ class Artifacts extends Component
         // With the payload sharded out and a lookup beside it, the payload shard is never read
         // here unless a hit needs it: a page's payloads come from the records instead.
         $lazy = isset($manifest['shards']['payload']['file'], $manifest['lookup']['file']);
-        $loader = $lazy ? $this->payloadLoader($index, $manifest) : null;
+        $loader = $lazy ? $this->payloadLoader($index, $manifest, $siteId) : null;
 
         $cache = Plugin::getInstance()->artifactCache;
         $cached = $cache->get($index, $manifest, $loader);
@@ -200,7 +338,7 @@ class Artifacts extends Component
                 continue;
             }
 
-            $document = $this->readDocument($index, (string)$file);
+            $document = $this->readDocument($index, (string)$file, $siteId);
 
             if ($document === null) {
                 return null;
@@ -239,12 +377,12 @@ class Artifacts extends Component
      * @param array<string, mixed> $manifest
      * @return Closure(list<int>, Artifact): array<int, array<string, mixed>>
      */
-    private function payloadLoader(IndexDefinition $index, array $manifest): Closure
+    private function payloadLoader(IndexDefinition $index, array $manifest, ?int $siteId = null): Closure
     {
         /** @var list<array<string, mixed>>|null $shard */
         $shard = null;
 
-        return function(array $ids, Artifact $artifact) use ($index, $manifest, &$shard): array {
+        return function(array $ids, Artifact $artifact) use ($index, $manifest, $siteId, &$shard): array {
             $wanted = [];
 
             foreach ($ids as $id) {
@@ -255,7 +393,7 @@ class Artifacts extends Component
                 }
             }
 
-            $payloads = $this->recordPayloads($index, $artifact, $wanted);
+            $payloads = $this->recordPayloads($index, $artifact, $wanted, $siteId);
             $missing = array_diff_key(array_flip($ids), $payloads);
 
             if ($missing === []) {
@@ -263,7 +401,7 @@ class Artifacts extends Component
             }
 
             if ($shard === null) {
-                $document = $this->readDocument($index, (string)$manifest['shards']['payload']['file']);
+                $document = $this->readDocument($index, (string)$manifest['shards']['payload']['file'], $siteId);
                 $shard = array_values((array)($document['payloads'] ?? []));
 
                 if ($document === null) {
@@ -293,7 +431,7 @@ class Artifacts extends Component
      * @param array<string, int> $wanted objectId → internal id
      * @return array<int, array<string, mixed>> internal id → payload
      */
-    private function recordPayloads(IndexDefinition $index, Artifact $artifact, array $wanted): array
+    private function recordPayloads(IndexDefinition $index, Artifact $artifact, array $wanted, ?int $siteId = null): array
     {
         $elementIds = [];
 
@@ -311,6 +449,7 @@ class Artifacts extends Component
             ->select(['objectId', 'content'])
             ->from(Install::TABLE_RECORDS)
             ->where(['indexUid' => $index->uid, 'elementId' => array_keys($elementIds)])
+            ->andFilterWhere(['siteId' => $siteId])
             ->all();
 
         $payloads = [];
@@ -338,10 +477,10 @@ class Artifacts extends Component
     /**
      * @return array<string, mixed>|null
      */
-    private function readDocument(IndexDefinition $index, string $file): ?array
+    private function readDocument(IndexDefinition $index, string $file, ?int $siteId = null): ?array
     {
         $publisher = Plugin::getInstance()->publisher;
-        $contents = $publisher->store()->read($publisher->path($index, $file));
+        $contents = $publisher->store()->read($publisher->path($index, $file, $siteId));
 
         if ($contents === null) {
             return null;
@@ -367,20 +506,35 @@ class Artifacts extends Component
         $keep = max(1, Plugin::getInstance()->getSettings()->keepVersions);
 
         $rows = (new Query())
-            ->select(['id', 'version', 'status', 'files'])
+            ->select(['id', 'siteId', 'version', 'status', 'files', 'dateUpdated'])
             ->from(Install::TABLE_ARTIFACTS)
             ->where(['indexUid' => $index->uid])
             ->orderBy(['version' => SORT_DESC])
             ->all();
 
+        $scopes = array_flip(array_map(fn(?int $siteId) => $this->scopeKey($siteId), $this->scopes($index)));
+        $cutoff = Db::prepareDateForDb(new \DateTime('@' . (time() - self::RETIRED_GRACE)));
+        $seen = [];
+        $retiredAt = [];
         $retained = [];
         $doomed = [];
 
-        foreach ($rows as $i => $row) {
+        foreach ($rows as $row) {
+            $scope = $this->scopeKey($row['siteId'] === null ? null : (int)$row['siteId']);
+            $position = $seen[$scope] = ($seen[$scope] ?? -1) + 1;
+            // A scope's newest row was the last one taken out of service, so its date is when
+            // the whole scope was retired.
+            $retiredAt[$scope] ??= (string)$row['dateUpdated'];
+
             // The live version is never a candidate however deep it sits, and the newest
             // `keepVersions` rows are held back because a visitor who loaded the page a moment
-            // before the last rebuild is still fetching one of them.
-            if ($i < $keep || $row['status'] === self::STATUS_LIVE) {
+            // before the last rebuild is still fetching one of them. Counted per site, so each
+            // site keeps as many as an index of one would. A site the index no longer publishes
+            // gets no newer versions to count against, so it keeps its newest for a grace period
+            // after it was retired, and then goes.
+            $current = isset($scopes[$scope]) || $retiredAt[$scope] > $cutoff;
+
+            if ($row['status'] === self::STATUS_LIVE || ($current && $position < $keep)) {
                 $retained[] = $row;
                 continue;
             }
@@ -429,11 +583,11 @@ class Artifacts extends Component
      *
      * @return array<string, mixed>|null
      */
-    public function live(string $indexUid): ?array
+    public function live(string $indexUid, ?int $siteId = null): ?array
     {
         $row = (new Query())
             ->from(Install::TABLE_ARTIFACTS)
-            ->where(['indexUid' => $indexUid, 'status' => self::STATUS_LIVE])
+            ->where(['indexUid' => $indexUid, 'siteId' => $siteId, 'status' => self::STATUS_LIVE])
             ->orderBy(['version' => SORT_DESC])
             ->one();
 
@@ -446,7 +600,13 @@ class Artifacts extends Component
      */
     public function definitionHash(string $indexUid): ?string
     {
-        $hash = $this->live($indexUid)['definitionHash'] ?? null;
+        // Whichever site published last: every site of an index is built under one definition.
+        $hash = (new Query())
+            ->select(['definitionHash'])
+            ->from(Install::TABLE_ARTIFACTS)
+            ->where(['indexUid' => $indexUid, 'status' => self::STATUS_LIVE])
+            ->orderBy(['version' => SORT_DESC])
+            ->scalar();
 
         return is_string($hash) && $hash !== '' ? $hash : null;
     }
@@ -457,7 +617,7 @@ class Artifacts extends Component
     public function versions(string $indexUid, int $limit = 20): array
     {
         return (new Query())
-            ->select(['version', 'status', 'recordCount', 'byteSize', 'checksum', 'buildMs', 'error', 'dateCreated'])
+            ->select(['version', 'siteId', 'status', 'recordCount', 'byteSize', 'checksum', 'buildMs', 'error', 'dateCreated'])
             ->from(Install::TABLE_ARTIFACTS)
             ->where(['indexUid' => $indexUid])
             ->orderBy(['version' => SORT_DESC])
@@ -468,13 +628,18 @@ class Artifacts extends Component
     /**
      * Everything the CP and the console need to describe an index's health in one call.
      *
-     * @return array{records: int, dirty: int, version: int|null, status: string|null, checksum: string|null, bytes: int, publishedAt: string|null, buildMs: int|null, url: string|null, stale: bool}
+     * @return array{records: int, dirty: int, version: int|null, status: string|null, checksum: string|null, bytes: int, publishedAt: string|null, buildMs: int|null, url: string|null, stale: bool, sites?: list<array{siteId: int|null, site: string|null, version: int|null, records: int, bytes: int, publishedAt: string|null, buildMs: int|null, url: string|null}>}
      */
     public function status(IndexDefinition $index): array
     {
         $records = Plugin::getInstance()->records;
-        $live = $this->live($index->uid);
         $dirty = $records->countFor($index->uid, true);
+
+        if ($index->perSite) {
+            return $this->siteStatus($index, $records->countFor($index->uid), $dirty);
+        }
+
+        $live = $this->live($index->uid);
 
         return [
             'records' => $records->countFor($index->uid),
@@ -489,6 +654,52 @@ class Artifacts extends Component
             // Records have moved since the live artifact was cut, so what visitors are being
             // served is behind the CMS.
             'stale' => $live === null || $dirty > 0,
+        ];
+    }
+
+    /**
+     * `status()` for an index that publishes per site: the totals across its sites, with each
+     * site's own figures under `sites`.
+     *
+     * @return array<string, mixed>
+     */
+    private function siteStatus(IndexDefinition $index, int $records, int $dirty): array
+    {
+        $publisher = Plugin::getInstance()->publisher;
+        $sites = [];
+        $missing = false;
+
+        foreach ($this->scopes($index) as $siteId) {
+            $live = $this->live($index->uid, $siteId);
+            $missing = $missing || $live === null;
+
+            $sites[] = [
+                'siteId' => $siteId,
+                'site' => Craft::$app->getSites()->getSiteById((int)$siteId, true)?->handle,
+                'version' => $live !== null ? (int)$live['version'] : null,
+                'records' => $live !== null ? (int)$live['recordCount'] : 0,
+                'bytes' => $live !== null ? (int)$live['byteSize'] : 0,
+                'publishedAt' => $live !== null ? (string)$live['dateCreated'] : null,
+                'buildMs' => $live !== null ? (int)$live['buildMs'] : null,
+                'url' => $publisher->pointerUrl($index, $siteId),
+            ];
+        }
+
+        $published = array_filter($sites, fn(array $site) => $site['version'] !== null);
+        $dates = array_filter(array_column($sites, 'publishedAt'));
+
+        return [
+            'records' => $records,
+            'dirty' => $dirty,
+            'version' => $published !== [] ? max(array_column($published, 'version')) : null,
+            'status' => $published !== [] ? self::STATUS_LIVE : null,
+            'checksum' => null,
+            'bytes' => array_sum(array_column($sites, 'bytes')),
+            'publishedAt' => $dates !== [] ? max($dates) : null,
+            'buildMs' => $published !== [] ? array_sum(array_column($published, 'buildMs')) : null,
+            'url' => $sites[0]['url'] ?? null,
+            'stale' => $missing || $sites === [] || $dirty > 0,
+            'sites' => $sites,
         ];
     }
 
@@ -601,36 +812,53 @@ class Artifacts extends Component
         return $this->locked($index->uid, 0, function() use ($index): array {
             $publisher = Plugin::getInstance()->publisher;
             $store = $publisher->store();
-            $keep = [$publisher->path($index, Publisher::POINTER) => true];
+            $keep = [];
 
             $rows = (new Query())
-                ->select(['files'])
+                ->select(['siteId', 'files'])
                 ->from(Install::TABLE_ARTIFACTS)
                 ->where(['indexUid' => $index->uid])
-                ->column();
+                ->all();
 
-            foreach ($rows as $files) {
-                foreach ((array)Json::decodeIfJson($files ?? '[]') as $file) {
+            // Every directory this index has published into: the combined one, each site it
+            // publishes now, and any site it published before.
+            $scopes = [null => null];
+
+            foreach ([...$this->scopes($index), ...array_column($rows, 'siteId')] as $siteId) {
+                $scopes[$this->scopeKey($siteId === null ? null : (int)$siteId)] = $siteId === null ? null : (int)$siteId;
+            }
+
+            foreach ($rows as $row) {
+                foreach ((array)Json::decodeIfJson($row['files'] ?? '[]') as $file) {
                     $keep[$file] = true;
                 }
             }
 
-            // Whatever the live pointer names is kept even if the ledger has lost track of it: a
-            // restored database can be older than the pointer, and that pointer is being served.
-            $pointer = $publisher->pointer($index);
+            $listed = [];
 
-            foreach ($pointer['shards'] ?? [] as $shard) {
-                $path = $publisher->path($index, (string)($shard['file'] ?? ''));
-                $keep[$path] = $keep["{$path}.gz"] = $keep["{$path}.br"] = true;
-            }
+            foreach ($scopes as $siteId) {
+                $keep[$publisher->path($index, Publisher::POINTER, $siteId)] = true;
 
-            if (isset($pointer['lookup']['file'])) {
-                $keep[$publisher->path($index, (string)$pointer['lookup']['file'])] = true;
+                // Whatever a live pointer names is kept even if the ledger has lost track of it:
+                // a restored database can be older than the pointer, and that pointer is being
+                // served.
+                $pointer = $publisher->pointer($index, $siteId);
+
+                foreach ($pointer['shards'] ?? [] as $shard) {
+                    $path = $publisher->path($index, (string)($shard['file'] ?? ''), $siteId);
+                    $keep[$path] = $keep["{$path}.gz"] = $keep["{$path}.br"] = true;
+                }
+
+                if (isset($pointer['lookup']['file'])) {
+                    $keep[$publisher->path($index, (string)$pointer['lookup']['file'], $siteId)] = true;
+                }
+
+                $listed += $store->files($publisher->directory($index, $siteId));
             }
 
             $deleted = [];
 
-            foreach ($store->files($index->handle) as $path => $modified) {
+            foreach ($listed as $path => $modified) {
                 if (isset($keep[$path])) {
                     continue;
                 }

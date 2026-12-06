@@ -44,6 +44,8 @@ class FragmentController extends Controller
             throw new BadRequestHttpException('Unknown index.');
         }
 
+        $this->restoreSite($payload['site'] ?? null);
+
         $search = Plugin::getInstance()->search;
 
         // Every URL in the re-rendered block has to point back at the page, not at this endpoint.
@@ -109,6 +111,29 @@ class FragmentController extends Controller
         return $response;
     }
 
+    /**
+     * Puts the request on the site the page was rendered on, and in its language.
+     *
+     * Tokens issued before the site was carried have none, and the request keeps the site Craft
+     * resolved from its URL, which is what every earlier version did.
+     */
+    private function restoreSite(mixed $siteId): void
+    {
+        if (!is_int($siteId)) {
+            return;
+        }
+
+        $sites = Craft::$app->getSites();
+        $site = $sites->getSiteById($siteId, true);
+
+        if ($site === null || (int)$sites->getCurrentSite()->id === $siteId) {
+            return;
+        }
+
+        $sites->setCurrentSite($site);
+        Craft::$app->updateTargetLanguage();
+    }
+
     private function wantsJson(\craft\web\Request $request): bool
     {
         if ($request->getParam('format') === 'json') {
@@ -119,7 +144,7 @@ class FragmentController extends Controller
     }
 
     /**
-     * @return array{index: string, prefix: string|null, path: string, template: string, element: array|null, variables: array|null}
+     * @return array{index: string, site?: int, prefix: string|null, path: string, template: string, element: array|null, variables: array|null}
      */
     private function decodeToken(string $token): array
     {

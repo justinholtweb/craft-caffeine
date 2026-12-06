@@ -206,7 +206,15 @@ class ArtifactCache extends Component
             json_encode($files),
         ])), 0, 16);
 
-        return $this->root() . DIRECTORY_SEPARATOR . $index->uid . DIRECTORY_SEPARATOR . $key . '.php';
+        // A site's artifact in a directory of its own. Writing one deletes its siblings, and a
+        // sibling here has to mean an older version of the same artifact, never another site's.
+        $directory = $this->root() . DIRECTORY_SEPARATOR . $index->uid;
+
+        if (isset($manifest['siteId'])) {
+            $directory .= DIRECTORY_SEPARATOR . 'site-' . (int)$manifest['siteId'];
+        }
+
+        return $directory . DIRECTORY_SEPARATOR . $key . '.php';
     }
 
     private function root(): string
@@ -276,7 +284,7 @@ class ArtifactCache extends Component
     private function deleteSiblings(string $path): void
     {
         foreach (glob(dirname($path) . DIRECTORY_SEPARATOR . '*') ?: [] as $file) {
-            if ($file === $path || str_contains($file, '.tmp.')) {
+            if ($file === $path || str_contains($file, '.tmp.') || is_dir($file)) {
                 continue;
             }
 
@@ -290,7 +298,7 @@ class ArtifactCache extends Component
 
     private function invalidateAll(string $directory): void
     {
-        foreach (glob($directory . DIRECTORY_SEPARATOR . '*.php') ?: [] as $file) {
+        foreach (FileHelper::findFiles($directory, ['only' => ['*.php']]) as $file) {
             @opcache_invalidate($file, true);
         }
     }

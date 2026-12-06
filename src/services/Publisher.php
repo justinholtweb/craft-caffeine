@@ -123,9 +123,11 @@ class Publisher extends Component
      * Writes a prepared artifact and swings the pointer at it.
      *
      * @param array{documents: array<string, array{name: string, contents: string, checksum: string, bytes: int}>, lookup?: array{name: string, contents: string, checksum: string, bytes: int}|null, checksum: string, bytes: int, nbRecords: int} $prepared
+     * @param int|null $siteId The site a per-site artifact was compiled for; null for one
+     *                          holding every site.
      * @return array{checksum: string, version: int, files: list<string>, bytes: int, manifest: array<string, mixed>, reused: bool}
      */
-    public function commit(IndexDefinition $index, array $prepared, int $version): array
+    public function commit(IndexDefinition $index, array $prepared, int $version, ?int $siteId = null): array
     {
         $settings = $this->settings();
         $store = $this->store();
@@ -135,7 +137,7 @@ class Publisher extends Component
         $written = 0;
 
         foreach ($prepared['documents'] as $kind => $document) {
-            $path = $this->path($index, $document['name']);
+            $path = $this->path($index, $document['name'], $siteId);
 
             // Content-addressed, so a shard whose bytes have not changed is already sitting at
             // exactly this filename. Two indexes that differ only in their payload republish
@@ -168,7 +170,7 @@ class Publisher extends Component
         $lookup = null;
 
         if (($prepared['lookup'] ?? null) !== null) {
-            $path = $this->path($index, $prepared['lookup']['name']);
+            $path = $this->path($index, $prepared['lookup']['name'], $siteId);
 
             if (!$store->exists($path)) {
                 $store->write($path, $prepared['lookup']['contents']);
@@ -196,6 +198,11 @@ class Publisher extends Component
             'shards' => $shards,
         ];
 
+        if ($siteId !== null) {
+            $manifest['siteId'] = $siteId;
+            $manifest['site'] = Craft::$app->getSites()->getSiteById($siteId, true)?->handle;
+        }
+
         // Beside `shards` rather than in it: the browser fetches every shard it is given.
         if ($lookup !== null) {
             $manifest['lookup'] = $lookup;
@@ -204,7 +211,7 @@ class Publisher extends Component
         // Last, and only now. Every shard it names is on disk, so a publish interrupted before
         // this point leaves unreferenced files that `prune()` collects — never a live pointer to
         // a file that was never written.
-        $pointer = $this->path($index, self::POINTER);
+        $pointer = $this->path($index, self::POINTER, $siteId);
         $store->write($pointer, $this->serialize($manifest));
 
         // Recorded against every version, which is what makes the ledger a complete inventory of
@@ -215,8 +222,9 @@ class Publisher extends Component
 
         Craft::info(
             sprintf(
-                'Published “%s” v%d (%d records, %s) to %s%s',
+                'Published “%s”%s v%d (%d records, %s) to %s%s',
                 $index->handle,
+                $siteId !== null ? " for site {$siteId}" : '',
                 $version,
                 $prepared['nbRecords'],
                 $this->formatBytes($prepared['bytes']),
@@ -257,9 +265,9 @@ class Publisher extends Component
      *
      * @return array<string, mixed>|null
      */
-    public function pointer(IndexDefinition $index): ?array
+    public function pointer(IndexDefinition $index, ?int $siteId = null): ?array
     {
-        $contents = $this->store()->read($this->path($index, self::POINTER));
+        $contents = $this->store()->read($this->path($index, self::POINTER, $siteId));
 
         if ($contents === null) {
             return null;
@@ -270,9 +278,9 @@ class Publisher extends Component
         return is_array($manifest) ? $manifest : null;
     }
 
-    public function pointerUrl(IndexDefinition $index): ?string
+    public function pointerUrl(IndexDefinition $index, ?int $siteId = null): ?string
     {
-        return $this->store()->url($this->path($index, self::POINTER));
+        return $this->store()->url($this->path($index, self::POINTER, $siteId));
     }
 
     public function store(): StoreInterface
@@ -305,9 +313,23 @@ class Publisher extends Component
         $this->store = $store;
     }
 
-    public function path(IndexDefinition $index, string $name): string
+    public function path(IndexDefinition $index, string $name, ?int $siteId = null): string
     {
-        return "{$index->handle}/{$name}";
+        return $this->directory($index, $siteId) . "/{$name}";
+    }
+
+    /**
+     * Where an artifact's files live: `<handle>` for one holding every site, `<handle>/site-<id>`
+     * for one site's.
+     *
+     * By site id rather than handle. A site handle can be renamed, and the pointer's path is
+     * worked out afresh on every read, so a handle in the path would leave that site reading a
+     * pointer that is not there until the next publish. Ids are local to an environment, and so
+     * are artifacts, so nothing outside it ever has to agree on them.
+     */
+    public function directory(IndexDefinition $index, ?int $siteId = null): string
+    {
+        return $siteId === null ? $index->handle : "{$index->handle}/site-{$siteId}";
     }
 
     /**

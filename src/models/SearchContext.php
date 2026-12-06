@@ -55,6 +55,8 @@ class SearchContext
         public readonly int $version = 0,
         /** @var array<string, mixed> What the tag was given, including where it is rendering. */
         public readonly array $options = [],
+        /** The site whose artifact this read, or null for an index with one artifact for all. */
+        public readonly ?int $siteId = null,
     ) {
     }
 
@@ -450,7 +452,7 @@ class SearchContext
             'hitsPerPage' => $this->getHitsPerPage(),
             // The stable pointer, never a versioned URL. Cached HTML months old still finds
             // today's index through it.
-            'pointer' => $publisher->pointerUrl($this->index),
+            'pointer' => $publisher->pointerUrl($this->index, $this->siteId),
             'fragment' => $this->fragmentUrl(),
             'state' => $this->state->toArray(),
             // Signed, so the endpoint will render this template and no other. Without the
@@ -472,6 +474,10 @@ class SearchContext
     {
         return Craft::$app->getSecurity()->hashData(json_encode([
             'index' => $this->index->handle,
+            // The site the page was rendered on, so the endpoint re-renders it on that site, in
+            // its language, even when the endpoint's URL does not identify the site — two sites
+            // on one domain told apart by something other than the path, or a site with no URL.
+            'site' => (int)Craft::$app->getSites()->getCurrentSite()->id,
             'prefix' => $this->prefix,
             'path' => $this->path,
             'template' => $this->options['template'] ?? null,

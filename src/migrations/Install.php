@@ -128,7 +128,11 @@ class Install extends Migration
         $this->createTable(self::TABLE_ARTIFACTS, [
             'id' => $this->primaryKey(),
             'indexUid' => $this->string(36)->notNull(),
-            // Monotonic per index, and the number that appears in the payload filename.
+            // The site a per-site artifact was compiled for, or null for one holding every
+            // site's records. No foreign key: the ledger has to outlive a deleted site long
+            // enough for pruning to find and remove what it published.
+            'siteId' => $this->integer(),
+            // Monotonic per index across all of its sites, and the number that appears in the payload filename.
             'version' => $this->integer()->unsigned()->notNull(),
             'status' => $this->string(32)->notNull()->defaultValue('building'),
             'recordCount' => $this->integer()->unsigned()->notNull()->defaultValue(0),
@@ -150,5 +154,6 @@ class Install extends Migration
 
         $this->createIndex(null, self::TABLE_ARTIFACTS, ['indexUid', 'version'], true);
         $this->createIndex(null, self::TABLE_ARTIFACTS, ['indexUid', 'status']);
+        $this->createIndex(null, self::TABLE_ARTIFACTS, ['indexUid', 'siteId', 'status']);
     }
 }

@@ -2,6 +2,7 @@
 
 namespace justinholtweb\caffeine\console\controllers;
 
+use Craft;
 use craft\console\Controller;
 use craft\helpers\Console;
 use justinholtweb\caffeine\models\IndexDefinition;
@@ -73,31 +74,47 @@ class ArtifactController extends Controller
                 continue;
             }
 
-            if (!$result['published']) {
-                $this->stdout(sprintf(
-                    "  Unchanged — v%d is still current (%d records).\n",
-                    $result['version'],
-                    $result['records'],
-                ), Console::FG_YELLOW);
-
-                continue;
+            foreach ($result['sites'] ?? ['' => $result] as $site => $one) {
+                $this->reportPublish($one, $site === '' ? '' : "{$site}: ");
             }
 
-            $this->stdout(sprintf(
-                "  v%d — %d records, %s, %dms%s\n",
-                $result['version'],
-                $result['records'],
-                $this->formatBytes($result['bytes']),
-                $result['buildMs'],
-                $result['pruned'] > 0 ? sprintf(', %d version(s) pruned', $result['pruned']) : '',
-            ), Console::FG_GREEN);
-
-            if ($result['url'] !== null) {
-                $this->stdout("  {$result['url']}\n", Console::FG_GREY);
+            if (isset($result['sites']) && $result['pruned'] > 0) {
+                $this->stdout(sprintf("  %d version(s) pruned\n", $result['pruned']), Console::FG_GREY);
             }
         }
 
         return $failed ? ExitCode::UNSPECIFIED_ERROR : ExitCode::OK;
+    }
+
+    /**
+     * @param array<string, mixed> $result One artifact's result from `Artifacts::publish()`.
+     */
+    private function reportPublish(array $result, string $label): void
+    {
+        if (!$result['published']) {
+            $this->stdout(sprintf(
+                "  %sUnchanged — v%d is still current (%d records).\n",
+                $label,
+                $result['version'],
+                $result['records'],
+            ), Console::FG_YELLOW);
+
+            return;
+        }
+
+        $this->stdout(sprintf(
+            "  %sv%d — %d records, %s, %dms%s\n",
+            $label,
+            $result['version'],
+            $result['records'],
+            $this->formatBytes($result['bytes']),
+            $result['buildMs'],
+            $result['pruned'] > 0 ? sprintf(', %d version(s) pruned', $result['pruned']) : '',
+        ), Console::FG_GREEN);
+
+        if ($result['url'] !== null) {
+            $this->stdout("  {$result['url']}\n", Console::FG_GREY);
+        }
     }
 
     /**
@@ -120,7 +137,26 @@ class ArtifactController extends Controller
             $this->stdout($index->handle, Console::FG_CYAN, Console::BOLD);
             $this->stdout("  {$index->name}\n");
 
-            if ($status['version'] === null) {
+            if (isset($status['sites'])) {
+                foreach ($status['sites'] as $site) {
+                    $this->stdout(sprintf('  %s: ', $site['site'] ?? $site['siteId']));
+
+                    if ($site['version'] === null) {
+                        $this->stdout("never published.\n", Console::FG_YELLOW);
+                        continue;
+                    }
+
+                    $this->stdout(sprintf(
+                        "v%d  %d records  %s  built in %dms  %s\n",
+                        $site['version'],
+                        $site['records'],
+                        $this->formatBytes($site['bytes']),
+                        $site['buildMs'] ?? 0,
+                        $site['publishedAt'] ?? '',
+                    ));
+                    $this->stdout("    {$site['url']}\n", Console::FG_GREY);
+                }
+            } elseif ($status['version'] === null) {
                 $this->stdout("  Never published.\n", Console::FG_YELLOW);
             } else {
                 $this->stdout(sprintf(
@@ -140,7 +176,7 @@ class ArtifactController extends Controller
                 ), Console::FG_YELLOW);
             }
 
-            if ($status['url'] !== null) {
+            if ($status['url'] !== null && !isset($status['sites'])) {
                 $this->stdout("  {$status['url']}\n", Console::FG_GREY);
             }
         }
@@ -169,10 +205,13 @@ class ArtifactController extends Controller
             return ExitCode::OK;
         }
 
+        $sites = Craft::$app->getSites();
+
         foreach ($versions as $row) {
             $this->stdout(sprintf(
-                "  v%-5d %-11s %7d records  %10s  %6dms  %s\n",
+                "  v%-5d %-12s %-11s %7d records  %10s  %6dms  %s\n",
                 $row['version'],
+                $row['siteId'] === null ? '(all sites)' : ($sites->getSiteById((int)$row['siteId'], true)->handle ?? "site {$row['siteId']}"),
                 $row['status'],
                 $row['recordCount'],
                 $this->formatBytes((int)$row['byteSize']),
@@ -206,29 +245,39 @@ class ArtifactController extends Controller
             return ExitCode::UNSPECIFIED_ERROR;
         }
 
-        $published = $plugin->artifacts->published($index);
+        $failed = false;
 
-        if ($published === null) {
-            $this->stderr("Nothing is published for “{$handle}”.\n", Console::FG_RED);
-            return ExitCode::UNSPECIFIED_ERROR;
-        }
+        foreach ($plugin->artifacts->scopes($index) as $siteId) {
+            $label = $siteId === null ? '' : (Craft::$app->getSites()->getSiteById($siteId, true)->handle ?? "site {$siteId}") . ': ';
+            $published = $plugin->artifacts->published($index, $siteId);
 
-        $fresh = $plugin->artifacts->compile($index, $published->version);
-        $matches = $published->toArray() === $fresh->toArray();
-
-        $this->stdout(sprintf("  v%d, %d records\n", $published->version, $published->recordCount()));
-
-        if ($matches) {
-            $this->stdout("  Published artifact matches a fresh compile.\n", Console::FG_GREEN);
-            return ExitCode::OK;
-        }
-
-        $this->stderr("  Published artifact differs from a fresh compile.\n", Console::FG_RED);
-
-        foreach (array_keys($fresh->toArray()) as $section) {
-            if (($published->toArray()[$section] ?? null) !== $fresh->toArray()[$section]) {
-                $this->stderr("    {$section} differs\n", Console::FG_RED);
+            if ($published === null) {
+                $this->stderr("  {$label}Nothing is published for “{$handle}”.\n", Console::FG_RED);
+                $failed = true;
+                continue;
             }
+
+            $fresh = $plugin->artifacts->compile($index, $published->version, $siteId);
+
+            $this->stdout(sprintf("  %sv%d, %d records\n", $label, $published->version, $published->recordCount()));
+
+            if ($published->toArray() === $fresh->toArray()) {
+                $this->stdout("  {$label}Published artifact matches a fresh compile.\n", Console::FG_GREEN);
+                continue;
+            }
+
+            $failed = true;
+            $this->stderr("  {$label}Published artifact differs from a fresh compile.\n", Console::FG_RED);
+
+            foreach (array_keys($fresh->toArray()) as $section) {
+                if (($published->toArray()[$section] ?? null) !== $fresh->toArray()[$section]) {
+                    $this->stderr("    {$section} differs\n", Console::FG_RED);
+                }
+            }
+        }
+
+        if (!$failed) {
+            return ExitCode::OK;
         }
 
         $this->stdout("  Run caffeine/index/build then caffeine/artifact/publish.\n", Console::FG_YELLOW);

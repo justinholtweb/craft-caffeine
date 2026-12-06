@@ -357,14 +357,25 @@ export class Engine {
     })
 
     const sort = facet.sort || 'count'
-    const order = facet.valueOrder || []
+    // Each value's position in `valueOrder`, built once rather than searched for on every
+    // comparison. A Map compares keys the way `indexOf` did, so `10` and `'10'` stay distinct,
+    // and a value listed twice keeps its first position.
+    const ranks = new Map()
+
+    if (sort === 'manual') {
+      const order = facet.valueOrder || []
+
+      for (let position = 0; position < order.length; position++) {
+        if (!ranks.has(order[position])) ranks.set(order[position], position)
+      }
+    }
 
     buckets.sort((a, b) => {
       if (sort === 'alpha') return compare(a.value, b.value)
 
       if (sort === 'manual') {
-        const ai = order.indexOf(a.value)
-        const bi = order.indexOf(b.value)
+        const ai = ranks.has(a.value) ? ranks.get(a.value) : -1
+        const bi = ranks.has(b.value) ? ranks.get(b.value) : -1
 
         if (ai !== -1 || bi !== -1) {
           // Listed values first, in the order given; unlisted fall through to count.

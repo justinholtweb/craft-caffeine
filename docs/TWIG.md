@@ -56,6 +56,7 @@ Options go in a `with` hash:
 | `htmx` | `false` | Emit HTMX attributes instead of loading the runtime. See §5. |
 | `with` | `{}` | Extra variables the fragment endpoint should pass back into the template. |
 | `filters` | `{}` | Refinements that always apply and are not part of the URL: `{ category: ['City'] }`. See below. |
+| `site` | current site | For an index with **One artifact per site** on: the site whose results to show, as a handle, an id or a site. See §5b. |
 
 `filters` is for a listing whose page *is* a refinement: a category or brand page served by the
 same template as `/shop`. The filter narrows the records before anything is counted, so every
@@ -328,6 +329,47 @@ to the whole catalogue.
   after every worker has finished, and not at all if one of them failed. Each worker boots
   Craft and holds its own memory, and all of them write to the same database, so more workers
   than the database has spare cores stops helping.
+
+---
+
+## 5b. Multi-site
+
+Caffeine builds one record per element per site, so a French title is a French title and a
+facet value in German is its own bucket. What happens at query time depends on one setting.
+
+**One artifact per site off** (the default). Every site's records go into one artifact, and a
+query on any site sees all of them. On a two-language site with every site selected, a product
+appears once per language, and each facet lists both languages' values side by side. That suits
+an index that is only ever built for one site, or one whose sites share their content.
+
+**One artifact per site on.** The index publishes an artifact for each site it builds, and a
+`{% caffeine %}` block reads the one for the site it is rendered on. A visitor on `/de/products`
+gets German titles, German URLs and German facet values, with counts taken over German records
+only, and nothing in the template has to change. The fragment endpoint and the `algolia-json`
+endpoint follow the same rule: the fragment re-renders on the site the page was rendered on, and
+`/caffeine/search/<handle>?site=de` picks a site explicitly.
+
+To show another site's results, pass `site`:
+
+```twig
+{# German results, wherever this is rendered. #}
+{% caffeine 'products' with { site: 'de' } %}
+```
+
+A site the index is not built for is answered from the primary site's artifact (or the first
+site the index is built for), so a listing never renders empty for want of a setting. The log
+says when that happens, because it usually means a site is missing from the index's **Sites**.
+
+Switching it on or off rebuilds no records, because they are the same either way. With
+`autoUpdate` on, it publishes straight away; otherwise run `caffeine/artifact/publish`. Until a
+site has an artifact of its own, it is answered from the one holding every site.
+
+Turning it on changes the pointer URL: each site's lives at `<handle>/site-<id>/current.json`.
+Clear any full-page cache afterwards. Cached HTML keeps naming the old pointer, which is kept for
+24 hours after the switch, serving every site's records, and then removed.
+
+`artifact.facets` is per site too, so code that reads values or postings directly (a category
+menu with product counts) sees the current site's.
 
 ---
 

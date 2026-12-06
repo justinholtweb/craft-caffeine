@@ -1,0 +1,319 @@
+{
+    "name": "manualsort",
+    "description": "A facet sorted by a manual value order (QUERY_SPEC §3.3.1): listed values first, in the order given, with a value listed twice keeping its first position and a listed value no record has left out; unlisted values after, by count and then by value.",
+    "index": {
+        "handle": "manualsort",
+        "name": "Manual sort",
+        "hitsPerPage": 100,
+        "attributes": [
+            {
+                "key": "title",
+                "source": "attribute",
+                "path": "title",
+                "roles": [
+                    "searchable",
+                    "payload"
+                ],
+                "searchWeight": 1
+            },
+            {
+                "key": "color",
+                "source": "field",
+                "path": "color",
+                "roles": [
+                    "facet"
+                ],
+                "facetType": "string",
+                "facetOperator": "or",
+                "facetSort": "manual",
+                "facetValueOrder": [
+                    "red",
+                    "blue",
+                    "red",
+                    "green",
+                    "white"
+                ],
+                "maxValuesPerFacet": 50
+            }
+        ],
+        "sortings": []
+    },
+    "records": [
+        {
+            "objectId": "1-1",
+            "searchable": {
+                "title": "item1 odd"
+            },
+            "payload": {
+                "title": "item1 odd"
+            },
+            "facets": {
+                "color": [
+                    "red"
+                ]
+            }
+        },
+        {
+            "objectId": "2-1",
+            "searchable": {
+                "title": "item2 even"
+            },
+            "payload": {
+                "title": "item2 even"
+            },
+            "facets": {
+                "color": [
+                    "blue"
+                ]
+            }
+        },
+        {
+            "objectId": "3-1",
+            "searchable": {
+                "title": "item3 odd"
+            },
+            "payload": {
+                "title": "item3 odd"
+            },
+            "facets": {
+                "color": [
+                    "blue"
+                ]
+            }
+        },
+        {
+            "objectId": "4-1",
+            "searchable": {
+                "title": "item4 even"
+            },
+            "payload": {
+                "title": "item4 even"
+            },
+            "facets": {
+                "color": [
+                    "blue"
+                ]
+            }
+        },
+        {
+            "objectId": "5-1",
+            "searchable": {
+                "title": "item5 odd"
+            },
+            "payload": {
+                "title": "item5 odd"
+            },
+            "facets": {
+                "color": [
+                    "green"
+                ]
+            }
+        },
+        {
+            "objectId": "6-1",
+            "searchable": {
+                "title": "item6 even"
+            },
+            "payload": {
+                "title": "item6 even"
+            },
+            "facets": {
+                "color": [
+                    "green"
+                ]
+            }
+        },
+        {
+            "objectId": "7-1",
+            "searchable": {
+                "title": "item7 odd"
+            },
+            "payload": {
+                "title": "item7 odd"
+            },
+            "facets": {
+                "color": [
+                    "yellow"
+                ]
+            }
+        },
+        {
+            "objectId": "8-1",
+            "searchable": {
+                "title": "item8 even"
+            },
+            "payload": {
+                "title": "item8 even"
+            },
+            "facets": {
+                "color": [
+                    "yellow"
+                ]
+            }
+        },
+        {
+            "objectId": "9-1",
+            "searchable": {
+                "title": "item9 odd"
+            },
+            "payload": {
+                "title": "item9 odd"
+            },
+            "facets": {
+                "color": [
+                    "yellow"
+                ]
+            }
+        },
+        {
+            "objectId": "10-1",
+            "searchable": {
+                "title": "item10 even"
+            },
+            "payload": {
+                "title": "item10 even"
+            },
+            "facets": {
+                "color": [
+                    "yellow"
+                ]
+            }
+        },
+        {
+            "objectId": "11-1",
+            "searchable": {
+                "title": "item11 odd"
+            },
+            "payload": {
+                "title": "item11 odd"
+            },
+            "facets": {
+                "color": [
+                    "purple"
+                ]
+            }
+        },
+        {
+            "objectId": "12-1",
+            "searchable": {
+                "title": "item12 even"
+            },
+            "payload": {
+                "title": "item12 even"
+            },
+            "facets": {
+                "color": [
+                    "purple"
+                ]
+            }
+        },
+        {
+            "objectId": "13-1",
+            "searchable": {
+                "title": "item13 odd"
+            },
+            "payload": {
+                "title": "item13 odd"
+            },
+            "facets": {
+                "color": [
+                    "purple"
+                ]
+            }
+        },
+        {
+            "objectId": "14-1",
+            "searchable": {
+                "title": "item14 even"
+            },
+            "payload": {
+                "title": "item14 even"
+            },
+            "facets": {
+                "color": [
+                    "purple"
+                ]
+            }
+        },
+        {
+            "objectId": "15-1",
+            "searchable": {
+                "title": "item15 odd"
+            },
+            "payload": {
+                "title": "item15 odd"
+            },
+            "facets": {
+                "color": [
+                    "black"
+                ]
+            }
+        }
+    ],
+    "cases": [
+        {
+            "name": "unrefined: listed values in order, then the rest by count and value",
+            "state": {},
+            "expect": {
+                "nbHits": 15,
+                "facets": {
+                    "color": [
+                        [
+                            "red",
+                            1
+                        ],
+                        [
+                            "blue",
+                            3
+                        ],
+                        [
+                            "green",
+                            2
+                        ],
+                        [
+                            "purple",
+                            4
+                        ],
+                        [
+                            "yellow",
+                            4
+                        ],
+                        [
+                            "black",
+                            1
+                        ]
+                    ]
+                }
+            }
+        },
+        {
+            "name": "a query that drops counts leaves the listed order alone",
+            "state": {
+                "query": "even"
+            },
+            "expect": {
+                "nbHits": 7,
+                "facets": {
+                    "color": [
+                        [
+                            "blue",
+                            2
+                        ],
+                        [
+                            "green",
+                            1
+                        ],
+                        [
+                            "purple",
+                            2
+                        ],
+                        [
+                            "yellow",
+                            2
+                        ]
+                    ]
+                }
+            }
+        }
+    ]
+}

@@ -277,7 +277,9 @@ class IndexesController extends Controller
             return $this->asJson(['error' => Craft::t('caffeine', 'That is not valid JSON.')]);
         }
 
-        $artifact = Plugin::getInstance()->artifacts->published($index);
+        $search = Plugin::getInstance()->search;
+        $siteId = $request->getParam('siteId');
+        $artifact = Plugin::getInstance()->artifacts->published($index, $search->scope($index, $siteId ? (int)$siteId : null));
 
         if ($artifact === null) {
             return $this->asJson(['error' => Craft::t('caffeine', 'Nothing is published for this index yet.')]);

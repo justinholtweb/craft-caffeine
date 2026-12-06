@@ -295,6 +295,14 @@
       values: index.siteIds,
       showAllOption: false,
     }) }}
+
+    {{ forms.lightswitchField({
+      label: "One artifact per site"|t('caffeine'),
+      instructions: "Publish each site’s records on their own, so a query on a site sees only that site’s results and facet values. Turning this on moves the pointer URL: clear any full-page cache afterwards."|t('caffeine'),
+      id: 'perSite',
+      name: 'perSite',
+      on: index.perSite,
+    }) }}
   </div>
 
   {% if status %}
@@ -307,7 +315,17 @@
         <div class="heading">{{ "Published"|t('caffeine') }}</div>
         <div class="value">{{ status.version ? 'v' ~ status.version : "never"|t('caffeine') }}</div>
       </div>
-      {% if status.url %}
+      {% if status.sites is defined %}
+        {% for site in status.sites %}
+          <div class="data">
+            <div class="heading">{{ site.site ?? site.siteId }}</div>
+            <div class="value">
+              {{ site.version ? 'v' ~ site.version : "never"|t('caffeine') }}
+              {% if site.url %} · <a href="{{ site.url }}" target="_blank" rel="noopener">current.json</a>{% endif %}
+            </div>
+          </div>
+        {% endfor %}
+      {% elseif status.url %}
         <div class="data">
           <div class="heading">{{ "Pointer"|t('caffeine') }}</div>
           <div class="value"><a href="{{ status.url }}" target="_blank" rel="noopener">current.json</a></div>

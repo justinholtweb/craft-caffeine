@@ -188,6 +188,17 @@ Typesense, Meilisearch or Algolia later without rewriting its front end.
 
 ---
 
+## Multi-site
+
+An index builds one record per element for each of its sites. Turn on **One artifact per site**
+and each site gets an artifact of its own, so `{% caffeine 'products' %}` on `/de/products`
+shows German titles, URLs and facet values, counted over German records only. Pass
+`site: 'en'` to the tag to show another site's results. With the setting off, every site's
+records share one artifact and a query sees them all. See
+[`docs/TWIG.md` §5b](docs/TWIG.md#5b-multi-site).
+
+---
+
 ## Documentation
 
 | | |

@@ -344,9 +344,10 @@ class Records extends Component
      * A generator rather than an array: an artifact build reads the whole store, and a 100,000
      * record index would not fit in memory as decoded PHP arrays.
      *
+     * @param int|null $siteId Only this site's records; every site's when null.
      * @return Generator<array{elementId: int, siteId: int, objectId: string, content: array, tokens: array}>
      */
-    public function stream(string $indexUid): Generator
+    public function stream(string $indexUid, ?int $siteId = null): Generator
     {
         $query = (new Query())
             ->select(['elementId', 'siteId', 'objectId', 'content', 'tokens'])
@@ -355,6 +356,9 @@ class Records extends Component
             // have been marked but not yet built. Without it a publish between the two would put
             // an empty hit in the artifact.
             ->where(['and', ['indexUid' => $indexUid, 'deleted' => false], ['not', ['content' => null]]])
+            // One site's records, for an index that publishes an artifact per site; every site's
+            // when null.
+            ->andFilterWhere(['siteId' => $siteId])
             // Ordered so a build is reproducible: the record at position 12 is the same record
             // on every run, which keeps postings lists stable across identical rebuilds.
             ->orderBy(['elementId' => SORT_ASC, 'siteId' => SORT_ASC]);
